@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#
+# vc4 — launch the vc4cli tool from its project venv, forwarding all args.
+
+VC4_DIR="$HOME/work/vc4cli"
+VENV_PYTHON="$VC4_DIR/venv/bin/python"
+
+if [ ! -x "$VENV_PYTHON" ]; then
+  echo "Error: can't find the vc4cli venv python at $VENV_PYTHON" >&2
+  exit 1
+fi
+
+export PYTHONPATH="$VC4_DIR${PYTHONPATH:+:$PYTHONPATH}"
+exec "$VENV_PYTHON" -c 'import sys; from vc4.cli import main; sys.exit(main())' "$@"
