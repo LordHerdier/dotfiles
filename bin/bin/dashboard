@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+#
+# dashboard — one-stop shop for current work system statuses.
+#
+#   - Offline Nagios devices
+#   - VC-4 rooms: running / total (plus any rooms not running)
+#   - ~/work/classroom-production git status
+#   - ~/todo.md
+
+set -uo pipefail
+
+REPO="$HOME/work/classroom-production"
+TODO="$HOME/todo.md"
+
+if [[ -t 1 ]]; then
+  B=$'\e[1m'
+  DIM=$'\e[2m'
+  R=$'\e[31m'
+  G=$'\e[32m'
+  Y=$'\e[33m'
+  C=$'\e[36m'
+  N=$'\e[0m'
+else
+  B=
+  DIM=
+  R=
+  G=
+  Y=
+  C=
+  N=
+fi
+
+header() { printf '\n%s%s── %s %s%s\n' "$B" "$C" "$1" "$(printf '─%.0s' $(seq 1 $((50 - ${#1}))))" "$N"; }
+
+# Kick off the slow network checks in parallel.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+nagios >"$tmp/nagios" 2>&1 &
+nagios_pid=$!
+vc4 --format table program summary >"$tmp/vc4" 2>&1 &
+vc4_pid=$!
+
+printf '%sWork dashboard%s  %s%s%s\n' "$B" "$N" "$DIM" "$(date '+%a %d %b %H:%M')" "$N"
+
+# ── Nagios ───────────────────────────────────────────────────────────────
+header "Nagios"
+if wait "$nagios_pid"; then
+  offline=$(grep -E '^\s*- ' "$tmp/nagios" | sed -E 's/^\s*- //')
+  if [[ -z "$offline" ]]; then
+    echo "${G}✔ All devices online${N}"
+  else
+    echo "${R}✘ $(wc -l <<<"$offline") offline:${N}"
+    sed "s/^/  ${R}•${N} /" <<<"$offline"
+  fi
+else
+  echo "${Y}⚠  nagios failed:${N}"
+  sed 's/^/  /' "$tmp/nagios"
+fi
+
+# ── VC-4 ─────────────────────────────────────────────────────────────────
+header "VC-4"
+if wait "$vc4_pid"; then
+  summary=$(grep -oE 'Running: [0-9]+/[0-9]+' "$tmp/vc4")
+  running=${summary#Running: }
+  running=${running%/*}
+  total=${summary##*/}
+  if [[ -z "$summary" ]]; then
+    echo "${Y}⚠  couldn't find a 'Running:' line in vc4 output${N}"
+  elif [[ "$running" == "$total" ]]; then
+    echo "${G}✔  Running: $running/$total${N}"
+  else
+    echo "${R}✘ Running: $running/$total${N}"
+    # Table rows: | id | name | status |  → list anything not Running
+    awk -F'|' 'NF>=4 && $2 !~ /ProgramInstanceId|^-+$/ {
+                 gsub(/ /,"",$2); gsub(/ /,"",$4)
+                 if ($4 != "" && $4 != "Running" && $2 !~ /^-+$/) print $2 " (" $4 ")"
+               }' "$tmp/vc4" | sed "s/^/  ${R}•${N} /"
+  fi
+else
+  echo "${Y}⚠  vc4 failed:${N}"
+  sed 's/^/  /' "$tmp/vc4"
+fi
+
+# ── Git ──────────────────────────────────────────────────────────────────
+header "classroom-production"
+if [[ -d "$REPO/.git" ]]; then
+  git -C "$REPO" fetch --quiet 2>/dev/null || echo "${DIM}(fetch failed, remote info may be stale)${N}"
+  status=$(git -C "$REPO" -c color.status="$([[ -t 1 ]] && echo always || echo never)" status -sb)
+  head -1 <<<"$status"
+  changes=$(tail -n +2 <<<"$status")
+  if [[ -z "$changes" ]]; then
+    echo "${G}✔  Clean${N}"
+  else
+    sed 's/^/  /' <<<"$changes"
+  fi
+else
+  echo "${Y}⚠  $REPO is not a git repo${N}"
+fi
+
+# ── Todo ─────────────────────────────────────────────────────────────────
+header "Todo"
+if [[ -s "$TODO" ]]; then
+  cat "$TODO"
+else
+  echo "${DIM}(nothing in $TODO)${N}"
+fi
+echo
